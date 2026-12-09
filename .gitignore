@@ -1,0 +1,4 @@
+# Nothing is built here and nothing upstream is committed: the binary is
+# fetched and verified at publish time. See .forgejo/upstream.conf.
+*.deb
+*.ddeb

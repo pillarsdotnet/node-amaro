@@ -1,0 +1,57 @@
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+# Run the repository's own pre-commit hooks on every push and pull request,
+# so CI and local pre-commit run the exact same checks from the single
+# .pre-commit-config.yaml and cannot drift apart. Adapted from timesheet's
+# .github/workflows/linter.yaml, now that development happens on Forgejo.
+# (The commit-msg commitlint hook, where a repository has one, is not run
+# here: "pre-commit run --all-files" does not invoke commit-msg hooks.)
+name: Lint
+
+on:
+  push:
+    branches: ["debian/latest"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    # The image behind ubuntu-latest carries python3, pip and node, which is
+    # everything pre-commit needs to build its hook environments; the hooks
+    # themselves (vale, yamllint, prettier, markdownlint) are
+    # installed by pre-commit into those environments.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pre-commit
+        run: |
+          sudo apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -qq --no-install-recommends \
+            pre-commit
+      - name: Install shellcheck
+        # From this instance's mirror at a pinned version and checksum,
+        # not from apt. apt gives whatever the base image's Ubuntu release
+        # carries: this runner had 0.9.0 against 0.11.0 on the workstation,
+        # and 0.9.0 reports SC2015 on an `A && B || C` that 0.11.0 passes,
+        # so a clean tree failed here. See pillarsdotnet/shellcheck-mirror.
+        # The checksum lives here rather than beside the tarball: one
+        # fetched from the same place as the file proves nothing.
+        run: |
+          v=0.11.0
+          sha=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+          base=https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/generic/shellcheck
+          curl -fsSL -o shellcheck.tar.xz "$base/$v/shellcheck-v$v.linux.x86_64.tar.xz"
+          echo "$sha  shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf shellcheck.tar.xz "shellcheck-v$v/shellcheck"
+          sudo install -m755 "shellcheck-v$v/shellcheck" /usr/local/bin/shellcheck
+          rm -rf shellcheck.tar.xz "shellcheck-v$v"
+          shellcheck --version
+
+      - name: Cache pre-commit environments
+        # Keyed on the config so a hook version bump invalidates the cache.
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Run pre-commit hooks
+        run: pre-commit run --all-files --show-diff-on-failure

@@ -1,0 +1,99 @@
+#!/bin/bash
+# Copyright (c) 2026 Robert August Vincent II <pillarsdotnet@gmail.com>
+# Co-author: Claude Code.
+#
+# Fetch Ubuntu's node-amaro binary, verify it against the sum pinned in
+# .forgejo/upstream.conf, scan it, and upload it to the Forgejo Debian
+# registry for one series.
+#
+# Usage: .forgejo/registry-upload <series> <release>   e.g. "resolute 26.04"
+#
+# This one REPUBLISHES rather than rebuilds, which is why it looks nothing
+# like the sibling backports' script of the same name. See
+# .forgejo/upstream.conf for why a rebuild is not available on either target.
+# The version is Ubuntu's own, unchanged: the file is byte-identical to what
+# the archive published, so claiming a ~ppaN revision of our own would assert
+# a rebuild that never happened. An upload of a version the registry already
+# holds returns 409, which is reported and is not an error.
+#
+# Needs: network and REGISTRY_TOKEN (a Forgejo token with write:package).
+set -euo pipefail
+
+series="$1"
+release="$2"
+REGISTRY="${REGISTRY:-https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/debian}"
+REGISTRY_USER="${REGISTRY_USER:-pillarsdotnet}"
+
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"
+# shellcheck source=/dev/null
+. .forgejo/upstream.conf
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+echo "=== fetch $(basename "$UPSTREAM_DEB") ==="
+echo "  from: $UPSTREAM_DEB"
+deb="$work/$(basename "$UPSTREAM_DEB")"
+curl -fsSL -o "$deb" "$UPSTREAM_DEB" || {
+  echo "FATAL: could not fetch $UPSTREAM_DEB" >&2
+  echo "       Tenacious drops superseded versions from the pool. Check" >&2
+  echo "       $(dirname "$UPSTREAM_DEB")/ for the current one and update" >&2
+  echo "       UPSTREAM_DEB and UPSTREAM_SHA256 in .forgejo/upstream.conf." >&2
+  exit 1; }
+
+# The authoritative check. Nothing downstream re-verifies this: unlike a
+# source package, a .deb carries no .dsc whose sums dpkg-source would test,
+# so if this does not run then nothing ever checks what was downloaded.
+echo "=== verify against the pinned sum ==="
+echo "$UPSTREAM_SHA256  $deb" | sha256sum -c -
+
+# What is in it, so the log shows the thing that was published rather than
+# only its name. A dependency appearing here is a change worth noticing: the
+# package declaring none is why republishing it to an older series is sound.
+echo "=== what this package declares ==="
+dpkg-deb -f "$deb" Package Version Architecture Depends Pre-Depends Recommends
+echo "  (no Depends line above means it declares none)"
+
+arch="$(dpkg-deb -f "$deb" Architecture)"
+[ "$arch" = "all" ] || {
+  echo "FATAL: expected an Architecture: all package, got '$arch'." >&2
+  echo "       Republishing is only sound because this package is" >&2
+  echo "       architecture-independent; an arch-specific build must be" >&2
+  echo "       rebuilt for the target series instead." >&2
+  exit 1; }
+
+# ------------------------------------------------------- vulnerability scan
+# rootfs over the UNPACKED package, not fs over this repository: the
+# repository holds no code, and what ships is the JavaScript inside the deb.
+# node-amaro carries two package.json files, which trivy reads -- so unlike
+# the Rust repacks next door, a clean result here means it looked and found
+# nothing rather than finding nothing to look at. Read the "Target" lines
+# below: if they are empty, the scan covered nothing and the result is
+# meaningless.
+#
+# trivy is pinned, with its sum carried here, and comes from this instance's
+# own mirror -- see the trivy-mirror repository -- so publishing does not
+# depend on github.com or ghcr.io being up. A sum fetched from the same place
+# as the tarball would prove nothing.
+echo "=== scan what is about to be published ==="
+TRIVY_VERSION="${TRIVY_VERSION:-0.77.0}"
+TRIVY_SHA256="${TRIVY_SHA256:-c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6}"
+TRIVY_MIRROR="${TRIVY_MIRROR:-https://forgejo.bobbalisa.org/api/packages/pillarsdotnet/generic/trivy}"
+mkdir -p "$work/root"
+dpkg-deb -x "$deb" "$work/root"
+tgz="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+curl -fsSL -o "$work/$tgz" "$TRIVY_MIRROR/$TRIVY_VERSION/$tgz"
+echo "$TRIVY_SHA256  $work/$tgz" | sha256sum -c - >/dev/null
+tar -xzf "$work/$tgz" -C "$work" trivy
+"$work/trivy" rootfs --no-progress --config "$repo/trivy.yaml" "$work/root"
+
+echo "=== publish to $series ($release) ==="
+code="$(curl -sS -o /dev/null -w '%{http_code}' -u "$REGISTRY_USER:$REGISTRY_TOKEN" \
+        --upload-file "$deb" "$REGISTRY/pool/$series/main/upload")"
+case "$code" in
+  20*) echo "  uploaded $(basename "$deb")" ;;
+  409) echo "  already present: $(basename "$deb")" ;;
+  *)   echo "FATAL: upload of $(basename "$deb") failed with HTTP $code" >&2; exit 1 ;;
+esac
+echo "=== done: node-amaro $(dpkg-deb -f "$deb" Version) on $series ==="
