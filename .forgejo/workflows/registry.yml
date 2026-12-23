@@ -11,7 +11,8 @@
 # This file lives in .forgejo/workflows, which GitHub never reads, so it runs
 # on Forgejo alone.
 #
-# Needs secret REGISTRY_TOKEN: a Forgejo token with write:package.
+# Needs no secret: the job publishes as its own identity, which an authorized
+# integration answers with write:package. Hence enable-openid-connect below.
 name: Registry
 
 on:
@@ -53,6 +54,9 @@ jobs:
           - series: stonking
             release: "26.10"
     runs-on: docker
+    # The job's own identity publishes: the forge mints an id token for it
+    # and an authorized integration answers with write:package.
+    enable-openid-connect: true
     # Any series' image will do, unlike the sibling backports, which build in
     # the image of the series they target so the build sees that series'
     # toolchain. Nothing is compiled here: the package is fetched, checked,
@@ -86,7 +90,5 @@ jobs:
       # the scan that matters runs inside the script below over the unpacked
       # package. Adding one here would report a clean tree and prove nothing.
       - name: Verify, scan and publish
-        env:
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         working-directory: src
         run: .forgejo/registry-upload ${{ matrix.series }} ${{ matrix.release }}
