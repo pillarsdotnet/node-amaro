@@ -121,6 +121,44 @@ echo "$TRIVY_SHA256  $work/$tgz" | sha256sum -c - >/dev/null
 tar -xzf "$work/$tgz" -C "$work" trivy
 "$work/trivy" rootfs --no-progress --config "$repo/trivy.yaml" "$work/root"
 
+# ------------------------------------------------------------- smoke test
+# INSTALL WHAT IS ABOUT TO BE PUBLISHED AND USE IT, before the upload rather
+# than after. A green build only says the compiler was happy; it does not say
+# the deb unpacks, that its dependencies resolve, or that what it ships runs.
+# The registry is what the fleet installs from, so this job is the last thing
+# that can catch a broken package, and only while the deb is still local.
+#
+# apt-get install, not dpkg -i, so the declared dependencies are resolved and
+# tested rather than assumed. The expected value is named once, in "want": a
+# failure message that repeats the expectation instead of reading it can
+# disagree with the test it describes.
+#
+# This package is republished unchanged rather than rebuilt, so the question
+# is not whether it compiled but whether the archive's copy works on the
+# series it is being published into. Requiring the module proves node finds
+# it on the Debian module path and that its entry point resolves.
+#
+# NOT a test against each series' own node: this job runs in one image for
+# both series -- the workflow says why -- so the node here is 26.10's
+# whichever series is being published to. The package is Architecture: all
+# JavaScript, which is what makes that acceptable.
+
+echo "=== smoke test: install and use the package ===" >&2
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades "$deb" >&2
+
+want="amaro loaded"
+smoke="$(node -e 'require("amaro"); console.log("amaro loaded")' 2>&1)" || {
+  echo "FATAL: the installed module did not load:" >&2
+  echo "$smoke" >&2
+  exit 1; }
+case "$smoke" in
+  *"$want"*) echo "smoke test passed: the installed module loaded under the container's node" >&2 ;;
+  *)
+    echo "FATAL: the installed package ran but did not report what was expected." >&2
+    echo "       wanted $want, got: $smoke" >&2
+    exit 1 ;;
+esac
+
 echo "=== publish to $series ($release) ==="
 code="$(curl -sS -o /dev/null -w '%{http_code}' -u "$REGISTRY_USER:$(registry_token)" \
         --upload-file "$deb" "$REGISTRY/pool/$series/main/upload")"
