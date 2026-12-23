@@ -10,7 +10,7 @@ name: Lint
 
 on:
   push:
-    branches: ["debian/latest"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
