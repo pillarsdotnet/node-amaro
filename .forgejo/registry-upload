@@ -144,7 +144,12 @@ tar -xzf "$work/$tgz" -C "$work" trivy
 # JavaScript, which is what makes that acceptable.
 
 echo "=== smoke test: install and use the package ===" >&2
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades "$deb" >&2
+# nodejs is installed alongside, because this package declares no Depends at
+# all -- measured on the deb above, which lists Package, Version and
+# Architecture and nothing else. So apt resolves nothing here and the test has
+# to supply the interpreter itself. The image carries no node either.
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades \
+  nodejs "$deb" >&2
 
 want="amaro loaded"
 smoke="$(node -e 'require("amaro"); console.log("amaro loaded")' 2>&1)" || {
