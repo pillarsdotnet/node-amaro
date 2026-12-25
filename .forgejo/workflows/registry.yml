@@ -53,8 +53,13 @@ jobs:
   lint:
     uses: ./.forgejo/workflows/lint.yml
 
+  # ONE SCAN FOR THE WHOLE RUN, not one per series. It also
+  # publishes the SBOM, which must happen exactly once.
+  trivy:
+    uses: ./.forgejo/workflows/trivy.yml
+
   publish:
-    needs: lint
+    needs: [lint, trivy]
     strategy:
       fail-fast: false
       matrix:
